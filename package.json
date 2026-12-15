@@ -1,1 +1,8 @@
-{"private":true,"type":"module","dependencies":{"github-slugger":"^2.0.0","markdown-it":"^14.3.4"}}
+{
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "github-slugger": "^2.0.0",
+    "markdown-it": "^14.3.4"
+  }
+}
