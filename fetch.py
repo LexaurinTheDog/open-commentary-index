@@ -1,4 +1,4 @@
-import concurrent.futures, json, pathlib, re, subprocess, sys, tarfile, time
+import concurrent.futures, pathlib, re, subprocess, sys, tarfile, time
 
 cache = pathlib.Path(".cache")
 cache.mkdir(exist_ok=True)
@@ -8,6 +8,12 @@ pilot = {
     "Komentar-OSR-99-1963",
     "Komentar-Ustava-Listina-1-2-1993",
 }
+pilot_sk = {
+    "Komentar-SK-OZ-40-1964",
+    "Komentar-SK-CSP-160-2015",
+    "Komentar-SK-TZ-300-2005",
+}
+pilot_all = pilot | pilot_sk
 
 
 def discover():
@@ -18,22 +24,28 @@ def discover():
             "--paginate",
             f"users/{owner}/repos?per_page=100&type=owner",
             "--jq",
-            ".[]|[.name,.description,.default_branch,.size,.pushed_at]|@tsv",
+            r'.[]|[.name,((.description // "") | gsub("[\r\n\t]+"; " ")),.default_branch,.size,.pushed_at]|@tsv',
         ],
         text=True,
     )
-    (cache / "repos").write_text(result)
+    (cache / "repos").write_text(result, encoding="utf8")
 
 
 def candidates():
-    for line in (cache / "repos").read_text().splitlines():
-        name, desc, branch, _, stamp = line.split("\t")
-        if name.lower().startswith("komentar-") and ("Sb." in desc or name in pilot):
-            yield name, desc, branch, stamp
+    for line in (cache / "repos").read_text(encoding="utf8").splitlines():
+        parts = line.split("\t")
+        if len(parts) < 5:
+            continue
+        name, desc, branch, _, stamp = parts[:5]
+        lower = name.lower()
+        if lower.startswith("komentar-sk-"):
+            yield "SK", name, desc, branch, stamp
+        elif lower.startswith("komentar-") and ("Sb." in desc or name in pilot):
+            yield "CZ", name, desc, branch, stamp
 
 
 def download(row):
-    name, desc, branch, stamp = row
+    _, name, _, branch, stamp = row
     archive = cache / (name + ".tgz")
     version = cache / (name + ".stamp")
     if archive.exists() and version.exists() and version.read_text() == stamp:
@@ -70,7 +82,7 @@ if __name__ == "__main__":
     rows = list(candidates())
     for selected in (True, False):
         with concurrent.futures.ThreadPoolExecutor(4) as pool:
-            list(pool.map(download, [r for r in rows if (r[0] in pilot) == selected]))
+            list(pool.map(download, [r for r in rows if (r[1] in pilot_all) == selected]))
         print("Pilot downloaded" if selected else f"{len(rows)} candidates", flush=True)
         if "--pilot" in sys.argv:
             break

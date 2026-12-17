@@ -1,11 +1,21 @@
-import re, json, tarfile, subprocess, hashlib
+import hashlib, json, re, subprocess, tarfile
 
-from urllib.parse import quote
 from pathlib import Path
-from fetch import candidates, cache, owner, pilot
+from urllib.parse import quote
+from fetch import cache, owner
+
+SK_ABBREV_OVERRIDES = {
+    "40/1964": "OZ",
+    "513/1991": "OBZ",
+    "160/2015": "CSP",
+    "300/2005": "TZ",
+    "301/2005": "TP",
+    "311/2001": "ZP",
+    "460/1992": "Ústava SR",
+}
 
 
-def law(name, desc, file):
+def law_cz(name, desc, file):
     if "Ustava-Listina" in name:
         return ("2/1993", "Listina") if "listina" in file else ("1/1993", "Ústava")
     if "JRPS-" in name and "senatu" in file:
@@ -16,11 +26,41 @@ def law(name, desc, file):
         return None
     if "Volby-" in name:
         return elections(file)
-    number = re.search(r"(\d+/\d{4})\s*Sb\.", desc)[1]
+    match = re.search(r"(\d+/\d{4})\s*Sb\.", desc)
+    if not match:
+        return None
+    number = match[1]
     abbrev = {"182/2006": "InsZ", "40/2009": "TZ", "99/1963": "OSŘ"}.get(
         number, name.split("-")[1]
     )
     return number, abbrev
+
+
+def law_sk(name, desc, metadata):
+    if name.lower() == "komentar-sk-noz-navrh":
+        return "noz-navrh", "NOZ návrh"
+    number = None
+    for text in [desc, *metadata]:
+        m = re.search(r"(\d+/\d{4})\s*(?:Z\.\s*z\.|Zb\.)", text)
+        if m:
+            number = m[1]
+            break
+    if not number:
+        m = re.search(r"-(\d+)-(\d{4})(?:-|$)", name)
+        if m:
+            number = f"{int(m[1])}/{m[2]}"
+    if not number:
+        return None
+    parts = name.split("-")
+    raw_abbr = parts[2] if len(parts) >= 3 and not parts[2].isdigit() else name
+    abbrev = SK_ABBREV_OVERRIDES.get(number, raw_abbr)
+    return number, abbrev
+
+
+def law(jurisdiction, name, desc, file, metadata):
+    if jurisdiction == "SK":
+        return law_sk(name, desc, metadata)
+    return law_cz(name, desc, file)
 
 
 def headings(markdown):
@@ -37,16 +77,17 @@ def headings(markdown):
             yield n, re.sub(r"\s+#+\s*$", "", m[1]).strip()
 
 
-start = re.compile(r"^(§{1,2}|čl\.?|článek|články)\s*(\d+[a-z]{0,4})\b", re.I)
+start = re.compile(r"^(§{1,2}|čl\.?|článek|článok|články)\s*(\d+[a-z]{0,4})\b", re.I)
 more = re.compile(
-    r"^\s*(–|—|-|až|,|a|;)\s*(?:§{1,2}|čl\.?)?\s*(\d+[a-z]{0,4}|[a-z])\b", re.I
+    r"^\s*(–|—|-|až|,|a|;)\s*(?:§{1,2}|čl\.?|článok)?\s*(\d+[a-z]{0,4}|[a-z])\b",
+    re.I,
 )
 
 
 def parse(title):
-    if nested := re.match(r"^Čl\. (I{1,3}) (§.*)", title):
+    if nested := re.match(r"^Čl\.\s*(I{1,3})\s*(§.*)", title, re.I):
         kind, nums, label = parse(nested[2])
-        return "section-" + nested[1], nums, label
+        return "section-" + nested[1].upper(), nums, label
     m = start.match(title)
     if not m:
         return
@@ -90,37 +131,49 @@ def parse(title):
 
 
 def scan(row, node):
-    name, desc, branch, stamp = row
+    jurisdiction, name, desc, branch, stamp = row
     archive = cache / (name + ".tgz")
+    if not archive.exists():
+        return None
     version = hashlib.sha256(
-        Path(__file__).read_bytes() + Path("anchors.mjs").read_bytes() + desc.encode()
+        Path(__file__).read_bytes()
+        + Path("anchors.mjs").read_bytes()
+        + jurisdiction.encode()
+        + desc.encode()
     ).hexdigest()
     with tarfile.open(archive) as t:
         sha = t.pax_headers["comment"]
         saved = cache / (name + ".json")
         if saved.exists():
-            old = json.loads(saved.read_text())
+            old = json.loads(saved.read_text(encoding="utf8"))
             if old["key"] == version + sha:
                 return old
         result = dict(
             key=version + sha, commit=sha, chapters=[], issues=[], metadata=[]
         )
-        for f in t:
+        members = [f for f in t if f.isfile()]
+        for f in members:
             path = f.name.partition("/")[2]
             if path in ("README.md", "INDEX.md"):
-                result["metadata"].append(
-                    t.extractfile(f).read().decode().splitlines()[0]
-                )
+                lines = t.extractfile(f).read().decode("utf8", "replace").splitlines()
+                if lines:
+                    result["metadata"].append(lines[0])
+        for f in members:
+            path = f.name.partition("/")[2]
             if not re.fullmatch(r"(?!00)\d+[^/]*\.md", path):
                 continue
-            identity = law(name, desc, path)
+            identity = law(jurisdiction, name, desc, path, result["metadata"])
             if not identity:
                 continue
-            rows = list(headings(t.extractfile(f).read().decode()))
+            rows = list(headings(t.extractfile(f).read().decode("utf8", "replace")))
+            if not rows:
+                continue
             print(json.dumps(rows), file=node.stdin, flush=True)
             entries = []
             for n, title, anchor in json.loads(node.stdout.readline()):
-                suffix = re.search(r"\(((?:§{1,2}|Čl\.)\s*\d[^()]*)\)\s*$", title, re.I)
+                suffix = re.search(
+                    r"\(((?:§{1,2}|Čl\.|Článok)\s*\d[^()]*)\)\s*$", title, re.I
+                )
                 context = False
                 try:
                     parsed = parse(title)
@@ -128,7 +181,7 @@ def scan(row, node):
                         not parsed
                         and suffix
                         and not re.search(
-                            r"vazb|vztah|srovn|odkaz|souvis|judikatur|rozdíl|proti |kazuistika|synoptická|shrnutí|přehled",
+                            r"vazb|vztah|vzťah|väzb|srovn|odkaz|souvis|súvis|judikatur|rozdíl|rozdiel|proti |kazuistika|synoptická|shrnutí|přehled|prehľad",
                             title,
                             re.I,
                         )
@@ -138,7 +191,7 @@ def scan(row, node):
                             parsed = (*parsed[:2], title[: suffix.start()].strip())
                             context = bool(
                                 re.match(
-                                    r"^(?:Kapitola|Část|Hlav[ay]|Díl|Oddíl|Pododdíl|§)",
+                                    r"^(?:Kapitola|Část|Časť|Hlav[ay]|Díl|Diel|Oddíl|Oddiel|Pododdíl|Pododdiel|§)",
                                     title,
                                     re.I,
                                 )
@@ -148,7 +201,7 @@ def scan(row, node):
                 except ValueError:
                     parsed = None
                 if parsed:
-                    if "priloh" in path and parsed[0] == "article":
+                    if ("priloh" in path or "príloh" in path) and parsed[0] == "article":
                         result["issues"].append([path, n, title])
                         continue
                     if (
@@ -157,17 +210,18 @@ def scan(row, node):
                     ):
                         result["issues"].append([path, n, title])
                     entries.append([n, title, anchor, *parsed, context])
-                elif re.match(r"^(?:§|čl\.|článek\b)", title, re.I):
+                elif re.match(r"^(?:§|čl\.|článek|článok\b)", title, re.I):
                     result["issues"].append([path, n, title])
             if not entries:
                 result["issues"].append([path, 0, "Bez rozpoznaného ustanovení"])
             result["chapters"].append([identity, path, entries])
-    saved.write_text(json.dumps(result, ensure_ascii=False))
+    saved.write_text(json.dumps(result, ensure_ascii=False), encoding="utf8")
     return result
 
 
 def collect(rows):
     laws = {}
+    skipped = []
     with subprocess.Popen(
         ["node", "anchors.mjs"],
         stdin=subprocess.PIPE,
@@ -175,17 +229,28 @@ def collect(rows):
         text=True,
     ) as node:
         for row in rows:
-            name, desc, branch, stamp = row
+            jurisdiction, name, desc, branch, stamp = row
             result = scan(row, node)
-            stale = (cache / (name + ".stamp")).read_text() != stamp
+            if not result or not result["chapters"]:
+                skipped.append(name)
+                continue
+            stamp_file = cache / (name + ".stamp")
+            stale = (not stamp_file.exists()) or (stamp_file.read_text() != stamp)
             repo = owner + "/" + name
+            fallback_desc = next(
+                (m.lstrip("# ").strip() for m in result["metadata"] if m.strip()),
+                name,
+            )
+            effective_desc = desc.strip() or fallback_desc
             for (id, abbr), file, entries in result["chapters"]:
+                law_key = (jurisdiction, id)
                 data = laws.setdefault(
-                    id,
+                    law_key,
                     dict(
+                        jurisdiction=jurisdiction,
                         law=id,
                         abbreviation=abbr,
-                        description=desc,
+                        description=effective_desc,
                         sources={},
                         issues=[],
                         entries=[],
@@ -199,6 +264,7 @@ def collect(rows):
                     )
                 data["issues"].extend(i for i in result["issues"] if i[0] == file)
                 base = "https://github.com/" + repo + "/blob/"
+                path_base = "/sk/" + id if jurisdiction == "SK" else "/" + id
                 for line, title, anchor, kind, nums, label, context in entries:
                     for num in nums:
                         prefix = (
@@ -208,10 +274,10 @@ def collect(rows):
                             if "-" in kind
                             else "/"
                         )
-                        path = "/" + id + prefix + num + "/"
+                        path = path_base + prefix + num + "/"
                         data["entries"].append(
                             dict(
-                                jurisdiction="CZ",
+                                jurisdiction=jurisdiction,
                                 law=id,
                                 abbreviation=abbr,
                                 type=kind,
@@ -245,7 +311,7 @@ def collect(rows):
         node.stdin.close()
     if node.returncode:
         raise RuntimeError("Anchor generator failed")
-    return laws
+    return laws, skipped
 
 
 def elections(file):
