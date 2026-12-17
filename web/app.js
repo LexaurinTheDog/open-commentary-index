@@ -1,8 +1,13 @@
 const q = document.querySelector("#q"),
   results = document.querySelector("#results"),
-  status = document.querySelector("#status");
+  status = document.querySelector("#status"),
+  filterButtons = [...document.querySelectorAll("#filters button")];
 const fold = (s) =>
-  s.toLowerCase().normalize("NFD").replace(/\p{M}/gu, "").trim();
+  String(s || "")
+    .toLowerCase()
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .trim();
 const el = (tag, text, parent, href) => {
   const item = document.createElement(tag);
   item.textContent = text;
@@ -16,29 +21,51 @@ async function load(path) {
   return res.json();
 }
 let catalog,
+  activeJurisdiction = "ALL",
   serial = 0;
+
+function syncFilterButtons() {
+  for (const btn of filterButtons) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.jur === activeJurisdiction));
+  }
+}
+
 function search(value) {
-  const text = fold(value)
+  const rawFolded = fold(value)
     .replace(/\s*\/\s*/g, "/")
     .replace(/\blistiny\b/, "listina")
     .replace(/\bustavy\b/, "ustava");
-  const provision = text.match(/(§|cl\.?|clanek)\s*(\d+[a-z]*)\b/);
-  const roman = text.match(/cl\.?\s+(i{1,3})\b/);
-  const term = text
+  const jurHint = /\b(sk|z\.?\s*z\.?|zb\.?)\b/.test(rawFolded)
+    ? "SK"
+    : /\b(cz|cr|sb\.?)\b/.test(rawFolded)
+      ? "CZ"
+      : null;
+  const provision = rawFolded.match(/(§|cl\.?|clanek|clanok)\s*(\d+[a-z]*)\b/);
+  const roman = rawFolded.match(/cl\.?\s+(i{1,3})\b/);
+  const term = rawFolded
     .replace(provision?.[0] || "", "")
     .replace(roman?.[0] || "", "")
-    .replace(/\bsb\.?$/, "")
+    .replace(/\b(sb\.?|z\.?\s*z\.?|zb\.?|cz|sk)\b/g, " ")
+    .replace(/\s+/g, " ")
     .trim();
-  const exact = catalog.filter(
-    (d) => term === fold(d.abbreviation) || term === d.law,
-  );
+
+  const effectiveJur = jurHint || (activeJurisdiction === "ALL" ? null : activeJurisdiction);
+  const pool = effectiveJur
+    ? catalog.filter((d) => (d.jurisdiction || "CZ") === effectiveJur)
+    : catalog;
+  const exact = term
+    ? pool.filter((d) => term === fold(d.abbreviation) || term === d.law)
+    : [];
   const laws = exact.length
     ? exact
-    : catalog.filter((d) =>
-        fold(d.description + " " + d.law + " " + d.abbreviation).includes(term),
-      );
+    : term
+      ? pool.filter((d) =>
+          fold(`${d.description} ${d.law} ${d.abbreviation} ${d.jurisdiction || "CZ"}`).includes(term),
+        )
+      : pool;
   return { laws, provision, roman };
 }
+
 function display(d, e, parent) {
   const article = el("article", "", parent);
   const row = el("div", "", article);
@@ -63,11 +90,11 @@ function display(d, e, parent) {
     }
   };
   const msg = {
-    individual: "Samostatný výklad",
-    shared: "Společný výklad",
-    context: "Pouze širší oddíl",
+    individual: d.jurisdiction === "SK" ? "Samostatný výklad" : "Samostatný výklad",
+    shared: d.jurisdiction === "SK" ? "Spoločný výklad" : "Společný výklad",
+    context: d.jurisdiction === "SK" ? "Iba širší oddiel" : "Pouze širší oddíl",
   }[e.coverage];
-  const foot = el("small", msg + " · ", article);
+  const foot = el("small", `${d.jurisdiction || "CZ"} · ${msg} · `, article);
   el("a", "Zdroj na GitHubu", foot, e.source);
   for (const a of e.alternatives)
     el(
@@ -77,6 +104,7 @@ function display(d, e, parent) {
       a.url,
     );
 }
+
 function list(items, render) {
   let count = 0;
   function page() {
@@ -92,6 +120,7 @@ function list(items, render) {
   }
   page();
 }
+
 async function draw() {
   const request = ++serial;
   results.replaceChildren();
@@ -104,13 +133,15 @@ async function draw() {
   if (laws.length !== 1) {
     list(laws, (d) => {
       const a = el("article", "", results);
+      const jur = d.jurisdiction || "CZ";
+      const sb = jur === "SK" ? "Z. z." : "Sb.";
       el(
         "a",
-        d.abbreviation + " · " + d.law + " Sb.",
+        `[${jur}] ${d.abbreviation} · ${d.law} ${sb}`,
         a,
         "?q=" +
           encodeURIComponent(
-            [d.law, roman?.[0], provision?.[0]].filter(Boolean).join(" "),
+            [d.law, jur, roman?.[0], provision?.[0]].filter(Boolean).join(" "),
           ),
       );
       el("p", d.description, a);
@@ -119,7 +150,9 @@ async function draw() {
     return;
   }
   const d = laws[0];
-  status.textContent = d.abbreviation + " · " + d.law + " Sb.";
+  const jur = d.jurisdiction || "CZ";
+  const sb = jur === "SK" ? "Z. z." : "Sb.";
+  status.textContent = `[${jur}] ${d.abbreviation} · ${d.law} ${sb}`;
   const law = await load(d.json);
   if (request !== serial) return;
   const details = el("details", "", results);
@@ -151,7 +184,8 @@ async function draw() {
       "https://github.com/" + repo + "/tree/" + source.commit,
     );
   el("a", " JSON ", details, d.json);
-  el("a", " Markdown", details, d.law + "/index.md");
+  const mdPath = jur === "SK" ? `sk/${d.law}/index.md` : `${d.law}/index.md`;
+  el("a", " Markdown", details, mdPath);
   const entries = law.entries.filter(
     (e) =>
       !provision ||
@@ -162,31 +196,40 @@ async function draw() {
         (!roman || e.type === "section-" + roman[1].toUpperCase())),
   );
   if (!entries.length)
-    el("p", "Pro toto ustanovení není v rejstříku dostupný odkaz.", results);
+    el("p", "Ustanovení není v rejstříku. Podrobnosti jsou v přehledu.", results);
   list(entries, (e) => display(d, e, results));
 }
-function update() {
-  draw().catch(() => {
-    status.textContent = "Rejstřík nelze načíst. Obnovte stránku.";
-  });
-}
-q.value = new URLSearchParams(location.search).get("q") || "";
-load("catalog.json")
-  .then((data) => {
-    catalog = data;
-    q.oninput = () => {
-      history.replaceState(null, "", "?q=" + encodeURIComponent(q.value));
-      update();
-    };
-    document.querySelectorAll("#examples button").forEach(
-      (b) =>
-        (b.onclick = () => {
-          q.value = b.textContent;
-          q.oninput();
-        }),
+
+try {
+  try {
+    catalog = await load("catalog-all.json");
+  } catch {
+    catalog = await load("catalog.json");
+  }
+  const start = new URLSearchParams(location.search).get("q");
+  if (start) q.value = start;
+  q.oninput = () => {
+    history.replaceState(
+      null,
+      "",
+      q.value ? "?q=" + encodeURIComponent(q.value) : location.pathname,
     );
-    update();
-  })
-  .catch(() => {
-    status.textContent = "Katalog nelze načíst.";
-  });
+    draw();
+  };
+  for (const btn of filterButtons) {
+    btn.onclick = () => {
+      activeJurisdiction = btn.dataset.jur || "ALL";
+      syncFilterButtons();
+      draw();
+    };
+  }
+  for (const button of document.querySelectorAll("#examples button"))
+    button.onclick = () => {
+      q.value = button.textContent;
+      q.dispatchEvent(new Event("input"));
+    };
+  draw();
+} catch (error) {
+  status.textContent = "Rejstřík se nepodařilo načíst.";
+  console.error(error);
+}

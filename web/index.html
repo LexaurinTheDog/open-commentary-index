@@ -4,7 +4,7 @@
     name="viewport"
     content="width=device-width, initial-scale=1"
   />
-  <title>Open Commentary · České právo</title>
+  <title>Open Commentary · České a slovenské právo</title>
   <style>
     * {
       box-sizing: border-box;
@@ -63,8 +63,16 @@
       font-size: 14px;
     }
     button:hover,
-    button:focus {
+    button:focus,
+    button[aria-pressed="true"] {
       background: #deeee7;
+      border-color: #006d65;
+    }
+    #filters {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin: 14px 0 4px;
     }
     article,
     footer {
@@ -78,7 +86,7 @@
       font: bold 20px Georgia;
     }
     #status {
-      margin-top: 32px;
+      margin-top: 24px;
     }
     footer {
       margin-top: 36px;
@@ -99,24 +107,33 @@
         >GitHub ↗</a
       >
     </header>
-    <h1>Rejstřík českého práva</h1>
+    <h1>Rejstřík českého a slovenského práva</h1>
     <input
       type="search"
       aria-label="Hledat ustanovení nebo předpis"
-      placeholder="Paragraf, článek, zkratka nebo název předpisu"
+      placeholder="Paragraf, článek, zkratka nebo název předpisu (CZ i SK)"
       id="q"
     />
+    <p id="filters" role="group" aria-label="Jurisdikce">
+      <button type="button" data-jur="ALL" aria-pressed="true">Vše (CZ + SK)</button>
+      <button type="button" data-jur="CZ" aria-pressed="false">Česká republika</button>
+      <button type="button" data-jur="SK" aria-pressed="false">Slovenská republika</button>
+    </p>
     <p id="examples">
-      <button>§ 2910 OZ</button> <button>§ 142a OSŘ</button>
-      <button>čl. 36 Listiny</button> <button>89/2012 § 2</button>
+      <button type="button">§ 2910 OZ CZ</button> <button type="button">§ 142a OSŘ</button>
+      <button type="button">čl. 36 Listiny</button> <button type="button">89/2012 § 2</button>
+      <button type="button">§ 420 OZ SK</button> <button type="button">§ 137 CSP</button>
+      <button type="button">čl. 1 CSP</button>
     </p>
     <p id="status" role="status">Načítám rejstřík…</p>
     <section id="results"></section>
     <footer>
       Rejstřík zachycuje strukturu komentářů. Účinnost předpisů neověřuje.<a
         href="coverage.md"
-        >Kontrola pokrytí</a
-      ><a href="catalog.json">Katalog JSON</a><a href="index.md">Markdown</a>
+        >Pokrytí CZ</a
+      ><a href="sk/coverage.md">Pokrytie SK</a><a href="catalog-all.json"
+        >Katalog JSON</a
+      ><a href="index.md">Markdown CZ</a><a href="sk/index.md">Markdown SK</a>
     </footer>
   </main>
   <script type="module" src="app.js"></script>
